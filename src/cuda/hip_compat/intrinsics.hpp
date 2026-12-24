@@ -1,4 +1,6 @@
 #pragma once
+// Vendored from Strata (https://github.com/Niko1221/Strata, engine/include/strata/hip_compat).
+// MIT License, Copyright (c) 2026 Niko1221 and the Strata contributors; see LICENSE in this directory.
 
 // CUDA device intrinsics used by Strata kernels on supported wave32 HIP targets.
 // This header is included only from the HIP cuda_runtime compatibility shim.

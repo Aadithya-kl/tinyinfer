@@ -1,4 +1,6 @@
 #pragma once
+// Vendored from Strata (https://github.com/Niko1221/Strata, engine/include/strata/hip_compat).
+// MIT License, Copyright (c) 2026 Niko1221 and the Strata contributors; see LICENSE in this directory.
 // Included only by HIP builds. Maps the CUDA bfloat16 type names onto HIP's.
 // hip_bf16.h declares its own __shfl_*_sync overloads, which the shims in intrinsics.hpp would rename: hide them while
 // it is parsed.

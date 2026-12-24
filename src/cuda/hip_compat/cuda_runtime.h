@@ -1,7 +1,8 @@
 #pragma once
-// Vendored from Strata (engine/include/strata/hip_compat, MIT). Changes: cudaGetErrorName mapping;
-// cudaMemGetInfo -> hipMemGetInfo (Strata's WDDM budget wrapper is not vendored).
-// Included only by STRATA_ENABLE_HIP builds. CUDA builds use NVIDIA headers.
+// Vendored from Strata (https://github.com/Niko1221/Strata, engine/include/strata/hip_compat).
+// MIT License, Copyright (c) 2026 Niko1221 and the Strata contributors; see LICENSE in this directory.
+// Changes: cudaGetErrorName mapping; cudaMemGetInfo -> hipMemGetInfo (Strata's WDDM budget wrapper is not vendored).
+// Included only in TINF_HIP builds. CUDA builds use NVIDIA headers.
 #if defined(_WIN32)
 // hip_runtime.h pulls in <windows.h> on Windows: keep its min/max macros and the rarely used APIs out of the engine.
 #ifndef WIN32_LEAN_AND_MEAN

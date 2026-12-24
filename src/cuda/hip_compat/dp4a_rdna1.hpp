@@ -1,3 +1,6 @@
+// Vendored from Strata (https://github.com/Niko1221/Strata, engine/include/strata/hip_compat).
+// MIT License, Copyright (c) 2026 Niko1221 and the Strata contributors; see LICENSE in this directory.
+//
 // dp4a for RDNA1 (gfx1010 / gfx1012): the signed four-lane byte dot product, c + sum_k (signed byte k of a) * (signed byte k of b),
 // accumulated modulo 2^32, with the same semantics as STRATA_DP4A in kernels/dp4a.hpp.  These chips have no dot instruction.
 //
