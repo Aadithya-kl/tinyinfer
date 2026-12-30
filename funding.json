@@ -1,0 +1,60 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.json",
+  "entity": {
+    "type": "individual",
+    "role": "maintainer",
+    "name": "K. L. Aadithya",
+    "email": "klaadithya@gmail.com",
+    "description": "I maintain tinyinfer in Chennai, India, while completing a B.Tech in Computer Science and Data Science at Sai University. I write GPU kernels, check their numerical accuracy against a CPU reference, and publish measurements that other developers can reproduce on their own hardware.",
+    "webpageUrl": {
+      "url": "https://github.com/Aadithya-kl"
+    }
+  },
+  "projects": [
+    {
+      "guid": "tinyinfer",
+      "name": "tinyinfer",
+      "description": "tinyinfer is an MIT-licensed C++17 inference engine for Llama-family models. Students can trace a token from quantized weights through hand-written GPU kernels to the predicted output. The CUDA path runs without PyTorch or cuBLAS. The project also has a HIP port for AMD hardware and a CPU reference for testing.\n\nTinyLlama 1.1B at 4-bit precision fits in about 0.7 GB of weights. On a Tesla T4, tinyinfer v0.4.0 decoded a median 250.63 tokens/s across five 256-token runs with CUDA Graphs enabled. CPU and GPU predictions matched at all 16 positions checked. The repository contains the raw measurements, tests and build instructions. The goal is to help students and contributors investigate performance changes on accessible hardware and check whether those changes preserve correctness.",
+      "webpageUrl": {
+        "url": "https://github.com/Aadithya-kl/tinyinfer#readme"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/Aadithya-kl/tinyinfer"
+      },
+      "licenses": [
+        "spdx:MIT"
+      ],
+      "tags": [
+        "cpp",
+        "cuda",
+        "gpu",
+        "machine-learning",
+        "inference",
+        "education"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "contact",
+        "type": "other",
+        "description": "Please contact the maintainer by email to arrange disbursement privately."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "six-month-maintenance",
+        "status": "active",
+        "name": "Six months of reproducible GPU testing and student documentation",
+        "description": "I am seeking INR 100,000 for six months of part-time maintenance. INR 80,000 supports engineering, documentation and review of contributions. INR 20,000 covers GPU testing across hardware configurations beyond my laptop. Free runtimes helped establish a baseline, but access to specific GPUs is intermittent. Repeatable access would let me retest changes on the same devices.\n\nMonths 1–2: Publish a benchmark runner that records the commit, device, driver, model, quantization, warm-up settings and individual timings. Include a reproducible TinyLlama Q4 example and report medians and ranges.\n\nMonths 3–4: Extend CUDA and HIP regression checks against the CPU reference. Document numerical tolerances and publish a hardware test matrix that distinguishes compiled targets from tests run on devices.\n\nMonths 5–6: Publish a student lab covering model conversion, decoding, profiling and validation. Use it to compare a kernel change against the baseline and document the result, including any regressions.\n\nI will publish progress updates on the FOSS United forum at the end of months 3 and 6. Scripts, results and the guide will remain in the public repository so contributors can repeat the tests after the grant ends.",
+        "amount": 100000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "contact"
+        ]
+      }
+    ]
+  }
+}
