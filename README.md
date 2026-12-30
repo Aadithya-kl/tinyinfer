@@ -119,6 +119,38 @@ Binaries are placed in `build/bin/`.
 > its Visual Studio integration. Re-run the CUDA installer after Visual Studio is installed, or
 > build from the *x64 Native Tools Command Prompt for VS 2022* with `-G Ninja`.
 
+### Building on AMD (HIP)
+
+`-DTINF_HIP=ON` compiles the same kernels with the HIP compiler and the CUDA compatibility
+shims in `src/cuda/hip_compat/` (vendored from [Strata](https://github.com/Niko1221/Strata), MIT;
+see `src/cuda/hip_compat/LICENSE`). `TINF_CUDA` and `TINF_HIP` are mutually exclusive; the CUDA
+build is the default and is not affected.
+
+Requirements: a HIP SDK that supports your GPU (ROCm on Linux, or a TheRock / HIP SDK build on
+Windows), CMake ≥ 3.24 and a C++17 compiler. Set `CMAKE_HIP_ARCHITECTURES` to your `gfx*` target
+(`gfx1103` is the Radeon 780M / 8845HS class iGPU; `gfx1100` = RX 7900, `gfx1201` = RX 9070):
+
+```bash
+cmake -S . -B build-hip -G Ninja -DTINF_CUDA=OFF -DTINF_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx1103
+cmake --build build-hip -j
+```
+
+With a standalone ROCm/TheRock toolchain on Windows, point CMake at it explicitly, and add its
+`bin` directory to `PATH` when running (for `amdhip64_*.dll`):
+
+```powershell
+$rocm = "C:\path\to\rocm"   # e.g. a TheRock gfx1103 package
+cmake -S . -B build-hip -G Ninja -DTINF_CUDA=OFF -DTINF_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx1103 `
+  -DCMAKE_HIP_COMPILER="$rocm\lib\llvm\bin\clang++.exe" `
+  -DCMAKE_HIP_FLAGS="--rocm-path=$rocm --rocm-device-lib-path=$rocm\lib\llvm\amdgcn\bitcode" `
+  -DCMAKE_CXX_COMPILER="$rocm\lib\llvm\bin\clang++.exe" `
+  -DCMAKE_LINKER="$rocm\lib\llvm\bin\lld-link.exe" -DCMAKE_AR="$rocm\lib\llvm\bin\llvm-ar.exe"
+cmake --build build-hip -j
+```
+
+Binaries are placed in `build-hip/bin/`. The tests and benchmarks work the same way
+(`tinf_tests`, `tinf_bench_kernels`, `tinyinfer --verify N`).
+
 ### Test the kernels on your GPU
 
 ```powershell
@@ -214,6 +246,21 @@ benefit from sharing the K/V tile. On this GPU the per-head kernel is faster for
 269 µs at 2048 context), so the engine uses split-K only when the group size is at least 2.
 
 Overall, v0.1 → v0.3 gives **+17% decode throughput**, and the gap grows at long context.
+
+### Community benchmarks
+
+Same TinyLlama-1.1B-Chat q4 (g64), `--bench 256`, on other hardware. Add your row in a PR:
+GPU, OS/driver stack, tok/s and % of peak.
+
+| GPU | OS / driver stack | version | `--bench 256` | % of peak |
+|---|---|---|---|---|
+| AMD Radeon 780M (gfx1103, RDNA3 iGPU, 6 SMs, LPDDR5-6400, 102.4 GB/s peak) | Windows 11, ROCm TheRock 10.2.0 (HIP 7.17, clang 24), HIP port (`TINF_HIP`) | v0.3 | 59.5 tok/s | 32% |
+
+The 780M run: v0.1 44.6 → v0.2 54.3 → v0.3 59.5 tok/s (v0.4, same kernels: 57.7; run-to-run noise
+is about ±10%). CUDA graphs gave no measurable gain under Windows/WDDM (57.3–57.6 without graph).
+GEMV kernels reach 55–61% of peak (f16/q8) and 42–56% (q4); split-K GQA attention 21.9 GB/s at
+2048 context (2.4× the per-head kernel). For comparison, llama.cpp build 13548 (Vulkan) gets
+49.96 ± 0.31 tok/s on TinyLlama Q4_K_M (636 MB) on the same machine.
 
 ## Correctness
 
