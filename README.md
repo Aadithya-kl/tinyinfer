@@ -254,7 +254,12 @@ GPU, OS/driver stack, tok/s and % of peak.
 
 | GPU | OS / driver stack | version | `--bench 256` | % of peak |
 |---|---|---|---|---|
+| NVIDIA Tesla T4 (sm_75, 15 GiB) | Google Colab, Linux, CUDA 13.0.88, driver 580.82.07 | v0.4.0 | 250.63 tok/s (median) | 43.0% |
 | AMD Radeon 780M (gfx1103, RDNA3 iGPU, 6 SMs, LPDDR5-6400, 102.4 GB/s peak) | Windows 11, ROCm TheRock 10.2.0 (HIP 7.17, clang 24), HIP port (`TINF_HIP`) | v0.3 | 59.5 tok/s | 32% |
+
+**Tesla T4.** At [`a060755`](https://github.com/Aadithya-kl/tinyinfer/commit/a060755e69bc945949b7202e605331d448486381), five runs with CUDA Graphs enabled reached a median of **250.63 tok/s** (249.12–273.84), or 3.99 ms/token and 137.7 GB/s. Five subsequent runs with `--no-graph` reached 248.67 tok/s (247.15–269.94). The ranges overlap, so the 0.79% difference in medians is too small to establish a consistent speedup. [All ten runs (CSV)](bench/tinyinfer-T4.csv).
+
+Both CPU and CUDA kernel tests passed. With `--verify 16`, GPU and CPU argmax predictions agreed at all 16 positions (worst relative logit error 1.911e-4).
 
 The 780M run: v0.1 44.6 → v0.2 54.3 → v0.3 59.5 tok/s (v0.4, same kernels: 57.7; run-to-run noise
 is about ±10%). CUDA graphs gave no measurable gain under Windows/WDDM (57.3–57.6 without graph).
