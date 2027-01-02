@@ -9,7 +9,6 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
-#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -70,25 +69,24 @@ void usage() {
         "      --template NAME    chat template: zephyr | llama2 | none (default: from model file)\n"
         "  -n, --max-tokens N     max new tokens per reply (default 256)\n"
         "  -t, --temperature F    sampling temperature, 0 = greedy (default 0.7)\n"
+        "      --top-k N          keep N highest logits, 0 = off (default 0)\n"
         "      --top-p F          nucleus threshold [0,1], 0 or 1 = off (default 0.9)\n"
         "      --min-p F          drop tokens with p < F * p(top token), 0 = off (default 0)\n"
         "      --repeat-penalty F penalise tokens seen in the last --repeat-last-n tokens, 1 = off (default 1)\n"
         "      --repeat-last-n N  window for --repeat-penalty (default 64)\n"
         "      --reserve-z        penalize continuations of repeated suffixes instead of fixed-window penalties\n"
-        "      --reserve-z-alpha F    logit deduction per matching token (default 0.5)\n"
-        "      --min-repeat-length N  minimum matching suffix for --reserve-z (default 3)\n"
+        "      --reserve-z-alpha F    coefficient (default 1.0, exponential doubles every 2 extra tokens)\n"
+        "      --reserve-z-window N   last N generated tokens to search (0 = entire reply, default)\n"
+        "      --reserve-z-linear     use alpha * matched length with --reserve-z\n"
+        "      --min-repeat-length N  minimum matching suffix for --reserve-z (default 4)\n"
         "      --seed N           unsigned RNG seed, 0 = time (default)\n"
-        "      --semantic-repeat  adapt Top-K and temperature per reply (off by default, requires -t > 0)\n"
-        "      --semantic-punctuation  semantic logit penalty (off, requires -t > 0, defaults to --top-p 1)\n"
-        "      --top-k N          Top-K for either semantic mode (default 40)\n"
-        "      --semantic-token-num N   tokens per segment (default 16)\n"
-        "      --semantic-min-tokens N repeat prefix (4) or punctuation segment minimum (12)\n"
+        "      --semantic-punctuation  semantic logit penalty (off by default)\n"
+        "      --semantic-min-tokens N punctuation segment minimum (12)\n"
         "      --semantic-max-tokens N punctuation segment target (32)\n"
         "      --semantic-tolerance N  punctuation tolerance (4, hard cap 36)\n"
         "      --semantic-penalty-beta F  punctuation penalty weight (1)\n"
         "      --semantic-decrease F   hidden state decay (default 0.8)\n"
         "      --semantic-threshold F  cosine trigger (default 0.9)\n"
-        "      --semantic-strength F   exponential scaling strength (default 1)\n"
         "  -c, --ctx N            KV-cache length (default min(2048, model max))\n\n"
         "engine:\n"
         "      --cpu              use the CPU reference engine\n"
@@ -129,8 +127,6 @@ T sampler_number(const std::string& flag, const std::string& value) {
 
 Args parse_args(int argc, char** argv) {
     Args a;
-    bool explicit_top_p = false;
-    std::optional<int> semantic_min;
     auto need = [&](int& i) -> std::string {
         if (i + 1 >= argc) throw std::runtime_error(std::string("missing value for ") + argv[i]);
         return argv[++i];
@@ -145,28 +141,24 @@ Args parse_args(int argc, char** argv) {
         else if (s == "--template") a.tmpl = need(i);
         else if (s == "-n" || s == "--max-tokens") a.max_tokens = std::stoi(need(i));
         else if (s == "-t" || s == "--temperature") a.sampler.temperature = sampler_number<float>(s, need(i));
-        else if (s == "--top-p") {
-            explicit_top_p = true;
-            a.sampler.top_p = sampler_number<float>(s, need(i));
-        }
+        else if (s == "--top-p") a.sampler.top_p = sampler_number<float>(s, need(i));
         else if (s == "--min-p") a.sampler.min_p = sampler_number<float>(s, need(i));
         else if (s == "--repeat-penalty") a.sampler.repeat_penalty = sampler_number<float>(s, need(i));
         else if (s == "--repeat-last-n") a.sampler.repeat_last_n = sampler_number<int>(s, need(i));
         else if (s == "--reserve-z") a.sampler.reserve_z = true;
+        else if (s == "--reserve-z-window") a.sampler.reserve_z_window = sampler_number<int>(s, need(i));
+        else if (s == "--reserve-z-linear") a.sampler.reserve_z_linear = true;
         else if (s == "--reserve-z-alpha") a.sampler.reserve_z_alpha = sampler_number<float>(s, need(i));
         else if (s == "--min-repeat-length") a.sampler.min_repeat_length = sampler_number<int>(s, need(i));
         else if (s == "--seed") a.sampler.seed = sampler_number<uint64_t>(s, need(i));
-        else if (s == "--semantic-repeat") a.sampler.semantic_repeat = true;
         else if (s == "--top-k") a.sampler.top_k = sampler_number<int>(s, need(i));
-        else if (s == "--semantic-token-num") a.sampler.semantic_token_num = sampler_number<int>(s, need(i));
-        else if (s == "--semantic-min-tokens") semantic_min = sampler_number<int>(s, need(i));
+        else if (s == "--semantic-min-tokens") a.sampler.semantic_sentence_min = sampler_number<int>(s, need(i));
         else if (s == "--semantic-punctuation") a.sampler.semantic_punctuation = true;
         else if (s == "--semantic-max-tokens") a.sampler.semantic_max_tokens = sampler_number<int>(s, need(i));
         else if (s == "--semantic-tolerance") a.sampler.semantic_tolerance = sampler_number<int>(s, need(i));
         else if (s == "--semantic-penalty-beta") a.sampler.semantic_penalty_beta = sampler_number<float>(s, need(i));
         else if (s == "--semantic-decrease") a.sampler.semantic_decrease = sampler_number<float>(s, need(i));
         else if (s == "--semantic-threshold") a.sampler.semantic_threshold = sampler_number<float>(s, need(i));
-        else if (s == "--semantic-strength") a.sampler.semantic_strength = sampler_number<float>(s, need(i));
         else if (s == "-c" || s == "--ctx") a.ctx = std::stoi(need(i));
         else if (s == "--cpu") a.cpu = true;
         else if (s == "--no-graph") a.no_graph = true;
@@ -183,10 +175,6 @@ Args parse_args(int argc, char** argv) {
         else if (s == "--version") { std::printf("tinyinfer %s\n", kVersion); std::exit(0); }
         else throw std::runtime_error("unknown argument: " + s + "  (see --help)");
     }
-    if (a.sampler.semantic_punctuation) {
-        if (semantic_min) a.sampler.semantic_sentence_min = *semantic_min;
-        if (!explicit_top_p) a.sampler.top_p = 1.f;
-    } else if (semantic_min) a.sampler.semantic_min_tokens = *semantic_min;
     a.sampler.validate();
     if (a.model.empty()) throw std::runtime_error("missing -m MODEL.tinf  (see --help)");
     return a;
@@ -276,8 +264,6 @@ public:
             eng_.forward(next, pos_++);
             if (auto* punctuation = sampler_.punctuation())
                 punctuation->append(eng_.hidden_state(), eng_.config().dim, piece);
-            else if (sampler_.semantic_enabled())
-                sampler_.accept_hidden(eng_.hidden_state(), eng_.config().dim);
             sampler_.accept_generated(next);
             prev_ = next;
         }

@@ -241,11 +241,6 @@ def main():
         out = run([args.bin, "-m", path, "-q", *engine_flag, "-p", "hello", "-n", "8", "--seed", "1",
                    "--min-p", "0.05", "--repeat-penalty", "1.1", "--repeat-last-n", "16"])
         print(f"  sampling smoke test (min-p, repeat penalty): {len(out.strip())} chars  ok")
-        semantic = [args.bin, "-m", path, "-q", *engine_flag, "-p", "hello", "-n", "40",
-                    "--seed", "7", "--semantic-repeat", "--semantic-threshold", "-1", "--top-k", "4"]
-        first = run(semantic)
-        assert first == run(semantic), "semantic sampling must reproduce with a fixed seed"
-        print("  semantic sampling smoke test  ok")
         punctuation = [args.bin, "-m", path, "-q", *engine_flag, "-p", "hello", "-n", "48",
                        "--seed", "7", "--semantic-punctuation", "--semantic-min-tokens", "2",
                        "--semantic-max-tokens", "4", "--semantic-tolerance", "0",
@@ -253,6 +248,7 @@ def main():
         first = run(punctuation)
         assert first == run(punctuation), "punctuation sampling must reproduce with a fixed seed"
         baseline = run(punctuation[:-3] + ["0", "--top-k", "8"])
+        assert baseline == run(punctuation[:punctuation.index("--semantic-punctuation")] + ["--top-k", "8"]), "zero penalty changed sampling"
         assert first != baseline, "semantic LM projection did not affect the generated text"
         print("  punctuation penalty changes generation and reproduces with fixed seed  ok")
         bench = json.loads(run([args.bin, "-m", path, "-q", *engine_flag, "--bench", "16", "--json"]))

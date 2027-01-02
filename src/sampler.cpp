@@ -32,27 +32,18 @@ void SamplerConfig::validate() const {
         throw std::invalid_argument("--reserve-z-alpha must be finite and >= 0");
     if (min_repeat_length < 1)
         throw std::invalid_argument("--min-repeat-length must be positive");
-    if (semantic_repeat && temperature == 0.f)
-        throw std::invalid_argument("--semantic-repeat requires --temperature > 0");
-    if (semantic_repeat && semantic_punctuation)
-        throw std::invalid_argument("choose only one of --semantic-repeat and --semantic-punctuation");
-    if (semantic_punctuation && temperature == 0.f)
-        throw std::invalid_argument("--semantic-punctuation requires --temperature > 0");
+    if (reserve_z_window < 0 || (reserve_z_window && reserve_z_window <= min_repeat_length))
+        throw std::invalid_argument("--reserve-z-window must be 0 or greater than --min-repeat-length");
+    if (top_k < 0) throw std::invalid_argument("--top-k must be >= 0");
     if (semantic_tolerance < 0 || semantic_max_tokens < semantic_tolerance ||
         semantic_sentence_min <= 0 || semantic_sentence_min > semantic_max_tokens - semantic_tolerance)
         throw std::invalid_argument("require 1 <= --semantic-min-tokens <= --semantic-max-tokens - --semantic-tolerance");
     if (!std::isfinite(semantic_penalty_beta) || semantic_penalty_beta < 0)
         throw std::invalid_argument("--semantic-penalty-beta must be finite and >= 0");
-    if (top_k <= 0) throw std::invalid_argument("--top-k must be positive");
-    if (semantic_min_tokens <= 0 || semantic_min_tokens > semantic_token_num)
-        throw std::invalid_argument("require 1 <= --semantic-min-tokens <= --semantic-token-num");
     if (!std::isfinite(semantic_decrease) || semantic_decrease < 0 || semantic_decrease > 1)
         throw std::invalid_argument("--semantic-decrease must be in [0, 1]");
     if (!std::isfinite(semantic_threshold) || semantic_threshold < -1 || semantic_threshold >= 1)
         throw std::invalid_argument("--semantic-threshold must be in [-1, 1)");
-    if (!std::isfinite(semantic_strength) || semantic_strength < 0 ||
-        std::exp(double(semantic_strength)) * std::max(1.f, temperature) > std::numeric_limits<float>::max())
-        throw std::invalid_argument("--semantic-strength must be nonnegative and keep temperature finite");
 }
 
 Sampler::Sampler(int vocab_size, float temperature, float top_p, uint64_t seed)
@@ -108,7 +99,7 @@ void Sampler::accept(int token) {
 void Sampler::accept_generated(int token) {
     if (config_.reserve_z && config_.reserve_z_alpha > 0) {
         if (token < 0 || token >= vocab_) throw std::out_of_range("invalid generated token");
-        reserve_z_.append(token, config_.min_repeat_length);
+        reserve_z_.append(token, config_.min_repeat_length, config_.reserve_z_window);
     } else {
         accept(token);
     }
@@ -116,64 +107,17 @@ void Sampler::accept_generated(int token) {
 
 void Sampler::begin_reply() {
     reserve_z_.reset();
-    reset_semantic();
-}
-
-void Sampler::reset_semantic() {
     if (punctuation_) punctuation_->clear();
-    segment_.clear();
-    completed_.clear();
-    norms_.clear();
-    segment_tokens_ = 0;
-    scale_ = 1.0;
 }
-
-void Sampler::accept_hidden(const float* hidden, int dim) {
-    if (!config_.semantic_repeat) return;
-    if (!hidden || dim <= 0 || (!segment_.empty() && segment_.size() != size_t(dim)))
-        throw std::invalid_argument("invalid hidden state dimensions");
-    if (segment_tokens_ == 0) segment_.assign(dim, 0.f);
-    double squared = 0;
-    for (int k = 0; k < dim; ++k) {
-        float& x = segment_[k];
-        x = config_.semantic_decrease * x + hidden[k];
-        if (!std::isfinite(x)) throw std::invalid_argument("non-finite semantic state");
-        squared += double(x) * x;
-    }
-    ++segment_tokens_;
-    const double norm = std::sqrt(squared);
-    scale_ = 1.0;
-    if (segment_tokens_ >= config_.semantic_min_tokens && norm > 0) {
-        const double threshold = config_.semantic_threshold;
-        double best = threshold;
-        for (size_t i = 0; i < norms_.size(); ++i) {
-            const float* previous = completed_.data() + i * dim;
-            double dot = 0;
-            for (int k = 0; k < dim; ++k) dot += double(segment_[k]) * previous[k];
-            best = std::max(best, dot / (norm * norms_[i]));
-        }
-        const double u = (std::min(best, 1.0) - threshold) / (1.0 - threshold);
-        scale_ = std::exp(config_.semantic_strength * u);
-    }
-    // Publish only after comparison. The boundary token still affects the next draw.
-    if (segment_tokens_ == config_.semantic_token_num) {
-        if (norm > 0) {
-            completed_.insert(completed_.end(), segment_.begin(), segment_.end());
-            norms_.push_back(norm);
-        }
-        segment_tokens_ = 0;
-    }
-}
-
 int Sampler::effective_top_k() const {
-    if (!semantic_enabled()) return vocab_;
-    return static_cast<int>(std::min(double(vocab_), std::ceil(config_.top_k * scale_)));
+    return config_.top_k == 0 ? vocab_ : std::min(config_.top_k, vocab_);
 }
 
 int Sampler::sample(const float* logits, Engine* engine) {
     if (reserve_z_.active() || punctuation_ || (penalty_active() && !history_.empty())) {
         std::copy(logits, logits + vocab_, penalized_.begin());
-        if (reserve_z_.active()) reserve_z_.penalize(logits, penalized_, config_.reserve_z_alpha);
+        if (reserve_z_.active())
+            reserve_z_.penalize(logits, penalized_, config_.reserve_z_alpha, config_.reserve_z_linear);
         logits = penalized_.data();
     }
     if (penalty_active() && !history_.empty()) {
@@ -195,7 +139,7 @@ int Sampler::sample(const float* logits, Engine* engine) {
     if (greedy() || vocab_ == 1) return argmax(logits, vocab_);
 
     const int k = effective_top_k();
-    const float temperature = static_cast<float>(config_.temperature * scale_);
+    const float temperature = config_.temperature;
     if (k < vocab_) {
         std::iota(idx_.begin(), idx_.end(), 0);
         std::nth_element(idx_.begin(), idx_.begin() + k, idx_.end(), [&](int a, int b) {

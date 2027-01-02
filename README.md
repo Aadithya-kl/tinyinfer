@@ -208,36 +208,45 @@ Run `tinyinfer --help` for all options: sampling (`-t`, `--top-p`, `--min-p`, `-
 Add `--reserve-z` to replace the fixed-window repetition penalty. This option
 is off by default and conflicts with active `--repeat-penalty`. It examines only
 the generated tokens of the current reply, including overlapping matches.
-For each historical occurrence of the current suffix of length L >= 3, subtract
-`0.5 * L` from its successor's logit. Only the largest deduction per ID applies.
-Tune with `--min-repeat-length` and `--reserve-z-alpha` (zero disables deductions).
+For each historical occurrence of the current suffix of length `L >= minimum`,
+subtract `alpha * 2^((L - minimum) / 2)` from its successor's logit.
+Only the largest deduction per ID applies. The initial deduction is set by
+`--reserve-z-alpha` (default 1.0, zero disables deductions) at
+`--min-repeat-length` (default 4). It doubles every two additional matched
+tokens, reaching 4 at length 8 and 16 at length 12 with the defaults.
+
+Set `--reserve-z-window W` to search only the most recent W generated tokens,
+including the latest token. Both the suffix and its historical occurrence
+must fit in that window. Zero (default) keeps the entire reply. A positive
+window must exceed the minimum match length to allow a historical successor.
+The window is independent of `--repeat-last-n`.
+
+Use `--reserve-z-linear` with `--reserve-z` to deduct `alpha * L` instead.
+For the original linear rule over a 96-token window, use
+`--reserve-z --reserve-z-linear --reserve-z-alpha 0.5 --min-repeat-length 3 --reserve-z-window 96`.
 
 This ports the suffix penalty only. It does not store logits history, compute
 KL divergence or change temperature or Top-K. It works with greedy decoding,
-random sampling or either semantic mode. When combined with
-`--semantic-punctuation`, both penalties apply before candidate selection.
+random sampling and the optional semantic penalty.
 
-### Optional semantic sampling
+### Independent sampling controls
 
-Add `--semantic-repeat` to a generation command with positive temperature. Each reply
-starts with empty semantic history. Only decoded output tokens contribute final
-RMSNorm states. Within a 16-token segment the accumulator follows
-`S = 0.8 * S + hidden`. From the fourth token onward, the highest cosine similarity
-to earlier complete segments controls the next draw. Above 0.9, the sampler
-multiplies temperature and base Top-K (40) by `exp(strength * (similarity - threshold) / (1 - threshold))`.
-The existing repetition penalty runs before Top-K. Min-P and Top-P still apply.
-Use `--top-p 1 --min-p 0` to isolate adaptive Top-K and temperature with the
-default repetition penalty. Without `--semantic-repeat`, no Top-K limit is applied.
+After repetition penalties, positive-temperature sampling applies Top-K,
+temperature scaling, Min-P and Top-P in that order. Each setting works with
+or without semantic penalties.
 
-This experimental heuristic increases diversity without scoring individual
-paraphrases. CUDA copies one extra hidden vector to the host per generated token.
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--top-k` | 0 | Keep the K highest logits. 0 disables the limit. |
+| `-t` | 0.7 | 1 leaves logits unscaled. 0 selects the highest penalized logit and skips sampling filters. |
+| `--min-p` | 0 | Drop tokens below this fraction of the highest probability. 0 disables it. |
+| `--top-p` | 0.9 | Nucleus threshold. 0 or 1 disables it. |
 
 ### Semantic punctuation penalty
 
-Use `tinyinfer -m model.tinf --semantic-punctuation -t 1 --top-k 40 --seed 42`
-for a fixed-temperature, fixed-K alternative to `--semantic-repeat`. Both modes
-are off by default and mutually exclusive. The punctuation CLI mode defaults to
-`--top-p 1` unless explicitly overridden. Temperature must be positive.
+`--semantic-punctuation` is off by default. It only adjusts logits and never
+changes the four settings above. To reproduce the former punctuation defaults,
+pass `--semantic-punctuation --top-k 40 --top-p 1` explicitly.
 
 Each reply starts fresh. After 12 generated tokens, punctuation can close a
 segment. With `--semantic-max-tokens 32 --semantic-tolerance 4`, trailing

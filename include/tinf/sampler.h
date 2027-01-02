@@ -16,21 +16,19 @@ struct SamplerConfig {
     float repeat_penalty = 1.f;
     int repeat_last_n = 64;
     uint64_t seed = 0;
-    bool semantic_repeat = false;
-    int semantic_token_num = 16;
-    int semantic_min_tokens = 4;
+    int top_k = 0;  // 0 disables Top-K.
     float semantic_decrease = 0.8f;
     float semantic_threshold = 0.9f;
-    float semantic_strength = 1.f;
-    int top_k = 40;  // Base K for semantic sampling only.
     bool semantic_punctuation = false;
     int semantic_sentence_min = 12;
     int semantic_max_tokens = 32;
     int semantic_tolerance = 4;
     float semantic_penalty_beta = 1.f;
     bool reserve_z = false;
-    float reserve_z_alpha = 0.5f;
-    int min_repeat_length = 3;
+    float reserve_z_alpha = 1.0f;
+    int min_repeat_length = 4;
+    int reserve_z_window = 0;  // Last W generated IDs, 0 keeps the entire reply.
+    bool reserve_z_linear = false;
 
     void validate() const;
 };
@@ -49,14 +47,10 @@ public:
     void accept_generated(int token);
     void begin_reply();
     void reset_history() { history_.clear(); begin_reply(); }
-    bool semantic_enabled() const { return config_.semantic_repeat || config_.semantic_punctuation; }
     SemanticPunctuation* punctuation() { return punctuation_.get(); }
-    void reset_semantic();
-    void accept_hidden(const float* hidden, int dim);
-    double semantic_scale() const { return scale_; }
     int effective_top_k() const;
     // false when the engine's on-device argmax gives the same answer as sample()
-    bool needs_logits() const { return !greedy() || penalty_active() || reserve_z_.active(); }
+    bool needs_logits() const { return !greedy() || penalty_active() || reserve_z_.active() || punctuation_; }
     int sample(const float* logits, Engine* engine = nullptr);
 
 private:
@@ -67,10 +61,6 @@ private:
     std::unique_ptr<SemanticPunctuation> punctuation_;
     std::vector<int> history_;
     ReserveZ reserve_z_;
-    std::vector<float> segment_, completed_;
-    std::vector<double> norms_;
-    int segment_tokens_ = 0;
-    double scale_ = 1.0;
     std::vector<float> penalized_;
     std::vector<uint8_t> seen_;
     uint64_t state_;
