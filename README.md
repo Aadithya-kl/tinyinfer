@@ -203,6 +203,64 @@ Run `tinyinfer --help` for all options: sampling (`-t`, `--top-p`, `--min-p`, `-
 `--system`, `--template`, `--no-graph`, `--cpu`, and the testing helpers `--tokenize`,
 `--tokens` and `--dump-logits`.
 
+### ReserveZ repetition penalty
+
+Add `--reserve-z` to replace the fixed-window repetition penalty. This option
+is off by default and conflicts with active `--repeat-penalty`. It examines only
+the generated tokens of the current reply, including overlapping matches.
+For each historical occurrence of the current suffix of length `L >= minimum`,
+subtract `alpha * 2^((L - minimum) / 2)` from its successor's logit.
+Only the largest deduction per ID applies. The initial deduction is set by
+`--reserve-z-alpha` (default 1.0, zero disables deductions) at
+`--min-repeat-length` (default 4). It doubles every two additional matched
+tokens, reaching 4 at length 8 and 16 at length 12 with the defaults.
+
+Set `--reserve-z-window W` to search only the most recent W generated tokens,
+including the latest token. Both the suffix and its historical occurrence
+must fit in that window. Zero (default) keeps the entire reply. A positive
+window must exceed the minimum match length to allow a historical successor.
+The window is independent of `--repeat-last-n`.
+
+Use `--reserve-z-linear` with `--reserve-z` to deduct `alpha * L` instead.
+For the original linear rule over a 96-token window, use
+`--reserve-z --reserve-z-linear --reserve-z-alpha 0.5 --min-repeat-length 3 --reserve-z-window 96`.
+
+This ports the suffix penalty only. It does not store logits history, compute
+KL divergence or change temperature or Top-K. It works with greedy decoding,
+random sampling and the optional semantic penalty.
+
+### Independent sampling controls
+
+After repetition penalties, positive-temperature sampling applies Top-K,
+temperature scaling, Min-P and Top-P in that order. Each setting works with
+or without semantic penalties.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--top-k` | 0 | Keep the K highest logits. 0 disables the limit. |
+| `-t` | 0.7 | 1 leaves logits unscaled. 0 selects the highest penalized logit and skips sampling filters. |
+| `--min-p` | 0 | Drop tokens below this fraction of the highest probability. 0 disables it. |
+| `--top-p` | 0.9 | Nucleus threshold. 0 or 1 disables it. |
+
+### Semantic punctuation penalty
+
+`--semantic-punctuation` is off by default. It only adjusts logits and never
+changes the four settings above. To reproduce the former punctuation defaults,
+pass `--semantic-punctuation --top-k 40 --top-p 1` explicitly.
+
+Each reply starts fresh. After 12 generated tokens, punctuation can close a
+segment. With `--semantic-max-tokens 32 --semantic-tolerance 4`, trailing
+punctuation stops merging at 28 tokens and a segment closes at 36 even without
+punctuation. Comparison starts at half of `--semantic-min-tokens` (6 by default).
+At least two complete segments are needed. Their decay-weighted means form
+the background, including the closest match. Above cosine 0.9, the LM head
+projects the match minus that background onto the vocabulary. Positive scores
+reduce logits before Top-K, scaled by the normalized threshold excess and
+`--semantic-penalty-beta` (default 1). Pure punctuation pieces are exempt.
+Set beta to 0 for a baseline with the same Top-K. This heuristic can also
+penalize legitimate topic words. CUDA performs an extra projection and copies
+the resulting vector to the host on triggered steps.
+
 ## Benchmarks
 
 Measured on an **RTX 3050 6 GB Laptop GPU** (sm_86, 20 SMs, 168 GB/s peak), Windows 11, CUDA 13.5.

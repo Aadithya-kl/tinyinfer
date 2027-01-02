@@ -1,8 +1,11 @@
 // CPU unit tests: fp16 conversion, quantization, tokenizer, sampler, reference ops. No GPU needed.
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 
 #include "test_util.h"
 #include "tinf/cpu_ops.h"
+#include "tinf/engine.h"
 #include "tinf/half.h"
 #include "tinf/quant.h"
 #include "tinf/sampler.h"
@@ -148,7 +151,238 @@ static void test_tokenizer() {
     std::printf("  merges / byte fallback / decode              %s\n", tt::failures() ? "FAIL" : "ok");
 }
 
+template<class F>
+static bool rejects_config(F check) {
+    try {
+        check();
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
+
+static void test_reserve_z() {
+    // Compare the bounded state to a fresh scan of the last W IDs after every append.
+    for (size_t window : {4, 64, 96, 128}) {
+        ReserveZ bounded;
+        std::vector<int> ids;
+        for (size_t n = 1; n <= 260; ++n) {
+            ids.push_back(int((n * 7 + n / 17) % 4));
+            bounded.append(ids.back(), 3, window);
+            const size_t start = n > window ? n - window : 0;
+            for (bool linear : {true, false}) {
+                const std::vector<float> raw(4, 0.f);
+                auto expected = raw, actual = raw;
+                for (size_t j = start + 3; j < n; ++j) {
+                    size_t len = 0;
+                    while (len < j - start && ids[j-len-1] == ids[n-len-1]) ++len;
+                    if (len < 3) continue;
+                    double scale = linear ? double(len) : std::pow(2., (len - 3) / 2.);
+                    expected[ids[j]] = std::min(expected[ids[j]], float(-0.5 * scale));
+                }
+                bounded.penalize(raw.data(), actual, 0.5, linear);
+                TT_CHECK(actual == expected);
+            }
+        }
+    }
+    SamplerConfig windowed;
+    windowed.reserve_z = windowed.reserve_z_linear = true;
+    windowed.min_repeat_length = 3;
+    windowed.reserve_z_alpha = 0.5f;
+    for (int invalid : {-1, 1, 3}) {
+        windowed.reserve_z_window = invalid;
+        TT_CHECK(rejects_config([&] { windowed.validate(); }));
+    }
+    for (int w : {0, 6, 7}) {
+        windowed.reserve_z_window = w;
+        windowed.temperature = 0;
+        Sampler test(5, windowed);
+        for (int t : {0,1,2,3,0,1,2}) test.accept_generated(t);
+        const float raw[] = {0,0,0,2,1};
+        TT_CHECK(test.sample(raw) == (w == 6 ? 3 : 4));
+        test.begin_reply();
+        TT_CHECK(!test.needs_logits());
+    }
+    // Check every prefix against an independent backward scan, including ties.
+    for (size_t minimum : {1, 2, 3, 4, 6}) {
+        ReserveZ z;
+        std::vector<int> ids;
+        unsigned seed = 11;
+        for (size_t n = 1; n <= 128; ++n) {
+            seed = 1664525u * seed + 1013904223u;
+            ids.push_back(int(seed >> 30));
+            z.append(ids.back(), minimum);
+            const std::vector<float> raw = {-1, 0, 1, 2};
+            auto expected = raw, actual = raw;
+            for (size_t j = 1; j < n; ++j) {
+                size_t len = 0;
+                while (len < j && ids[j - len - 1] == ids[n - len - 1]) ++len;
+                if (len >= minimum)
+                    expected[ids[j]] = std::min(expected[ids[j]],
+                        float(raw[ids[j]] - 0.5 * std::pow(2.0, (len - minimum) / 2.0)));
+            }
+            z.penalize(raw.data(), actual, 0.5);
+            for (size_t k = 0; k < actual.size(); ++k) TT_CHECK(std::abs(actual[k] - expected[k]) < 1e-5f);
+        }
+    }
+    SamplerConfig c;
+    c.reserve_z = true;
+    TT_CHECK(c.min_repeat_length == 4 && c.reserve_z_alpha == 1.0f);
+    ReserveZ run;
+    const float zero[] = {0};
+    for (int len = 0; len <= 1024; ++len) {
+        run.append(0, c.min_repeat_length);
+        if (len > 20 && len != 1024) continue;
+        std::vector<float> score(1, 0);
+        run.penalize(zero, score, c.reserve_z_alpha);
+        if (len < 4) TT_CHECK(score[0] == 0);
+        else if (len == 1024) TT_CHECK(score[0] == -std::numeric_limits<float>::max());
+        else TT_CHECK(score[0] == float(-std::pow(2., (len - 4) / 2.0)));
+    }
+    c.temperature = 0;
+    Sampler s(5, c);
+    const float logits[] = {0, 0, 0, 2, 1.875f};
+    for (int id : {0,1,2,4,3}) s.accept(id);  // prompt only
+    for (int id : {0,1,2,4}) s.accept_generated(id);
+    TT_CHECK(!s.needs_logits());
+    for (int id : {3,0,1,2}) s.accept_generated(id);
+    TT_CHECK(!s.needs_logits());
+    s.accept_generated(4);
+    TT_CHECK(s.needs_logits() && s.sample(logits) == 4);
+    TT_CHECK(logits[3] == 2 && s.sample(logits) == 4);
+    s.begin_reply();
+    TT_CHECK(!s.needs_logits() && s.sample(logits) == 3);
+    // Lengths 4, 5 and 6 deduct 2 at most, not the sum.
+    for (int i = 0; i < 7; ++i) s.accept_generated(3);
+    const float overlap[] = {0, 0, 0, 4, 1.5f};
+    TT_CHECK(s.needs_logits() && s.sample(overlap) == 3);
+    s.reset_history();
+    TT_CHECK(!s.needs_logits());
+    TT_CHECK(rejects_config([&] { s.set_repeat_penalty(1.2f, 64); }));
+    c.reserve_z_alpha = 0;
+    Sampler off(5, c);
+    for (int i = 0; i < 10; ++i) off.accept_generated(3);
+    TT_CHECK(!off.needs_logits());
+    c.reserve_z_alpha = -1;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+    c.reserve_z_alpha = 1;
+    c.min_repeat_length = 0;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+}
+
+static void test_semantic_punctuation() {
+    struct Projection : Engine {
+        Config cfg;
+        int calls = 0;
+        Projection() { cfg.dim = 2; cfg.vocab_size = 3; }
+        void forward(int, int) override {}
+        const float* logits() override { return nullptr; }
+        const float* hidden_state() override { return nullptr; }
+        int argmax() override { return 0; }
+        int context_length() const override { return 256; }
+        size_t weight_bytes_per_token() const override { return 0; }
+        std::string name() const override { return "projection"; }
+        const Config& config() const override { return cfg; }
+        void project_hidden(const float* d, float* out) override {
+            ++calls;
+            TT_CHECK(std::abs(d[0] - 0.5f) < 1e-5 && std::abs(d[1] + 0.5f) < 1e-5);
+            out[0] = d[0]; out[1] = 10; out[2] = d[1];
+        }
+    } engine;
+    SamplerConfig c;
+    c.semantic_punctuation = true;
+    c.top_k = 1;
+    Sampler s(3, c);
+    auto& h = *s.punctuation();
+    h.classify_candidate(0, "word.");
+    h.classify_candidate(1, u8"。");
+    const float x[] = {1,0}, y[] = {0,1}, logits[] = {2,1.8f,1.7f};
+    for (int i = 0; i < 11; ++i) h.append(x, 2, "a");
+    for (auto byte : {"\xe3","\x80","\x82"}) h.append(x, 2, byte);
+    h.append(x, 2, "!");
+    for (int i = 0; i < 36; ++i) h.append(y, 2, "b");
+    for (int i = 0; i < 5; ++i) h.append(x, 2, "a");
+    TT_CHECK(s.sample(logits, &engine) == 0 && engine.calls == 0);
+    h.append(x, 2, "a");
+    TT_CHECK(s.sample(logits, &engine) == 1 && engine.calls == 1);
+    TT_CHECK(logits[0] == 2 && s.effective_top_k() == 1);
+    s.begin_reply();
+    for (int i = 0; i < 18; ++i) h.append(x, 2, "x.");
+    TT_CHECK(s.sample(logits, &engine) == 0 && engine.calls == 1);
+    for (int n : {27, 28, 32, 35}) {
+        s.begin_reply();
+        for (int i = 0; i < 12; ++i) h.append(x, 2, "x.");
+        for (int i = 1; i < n; ++i) h.append(y, 2, "y");
+        h.append(y, 2, ".");
+        // Below 28, the extra punctuation stays in the y segment. Otherwise it
+        // starts the next segment, reaching the six-token gate one token sooner.
+        h.append(n < 28 ? y : x, 2, "!");
+        for (int i = 0; i < 5; ++i) h.append(x, 2, "x");
+        TT_CHECK(s.sample(logits, &engine) == (n < 28 ? 0 : 1));
+    }
+    c.temperature = 0.f;
+    Sampler greedy(3, c);
+    TT_CHECK(greedy.needs_logits());
+    TT_CHECK(greedy.sample(logits, &engine) == 0);
+    c.semantic_threshold = 1.f;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+    c.semantic_threshold = 0.9f;
+    c.semantic_sentence_min = 29;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+}
+
+static void test_independent_sampling() {
+    const float logits[] = {1.f, 2.f, 1.9f, 0.f};
+    SamplerConfig c;
+    c.top_k = -1;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+    for (int k : {0, 1, 2, 8}) {
+        c.top_k = k;
+        for (float p : {0.f, 0.9f}) {
+            c.top_p = p;
+            for (float m : {0.f, 0.05f}) {
+                c.min_p = m;
+                Sampler s(4, c);
+                TT_CHECK(s.effective_top_k() == (k == 0 || k >= 4 ? 4 : k));
+                for (int i = 0; i < 64; ++i) {
+                    int id = s.sample(logits);
+                    if (k == 1) TT_CHECK(id == 1);
+                    if (k == 2) TT_CHECK(id == 1 || id == 2);
+                }
+            }
+        }
+    }
+}
+
 static void test_sampler() {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    SamplerConfig cfg;
+    cfg.validate();
+    TT_CHECK(rejects_config([] { Sampler s(-1, 1.f, 1.f, 1); }));
+    TT_CHECK(rejects_config([] { Sampler s(0, 1.f, 1.f, 1); }));
+    for (float value : {-1.f, nan, inf}) {
+        TT_CHECK(rejects_config([&] { Sampler s(4, value, 1.f, 1); }));
+    }
+    Sampler checked(4, 1.f, 0.f, 1);
+    checked.set_min_p(1.f);
+    for (float value : {-0.1f, 2.f, nan, inf}) {
+        cfg.top_p = value;
+        TT_CHECK(rejects_config([&] { cfg.validate(); }));
+        TT_CHECK(rejects_config([&] { checked.set_min_p(value); }));
+    }
+    for (float value : {-1.f, 0.f, nan, inf})
+        TT_CHECK(rejects_config([&] { checked.set_repeat_penalty(value, 1); }));
+    TT_CHECK(rejects_config([&] { checked.set_repeat_penalty(1.f, -1); }));
+    checked.set_repeat_penalty(2.f, 0);
+    const float scores[] = {10.f, 0.f, -10.f, -20.f};
+    TT_CHECK(checked.sample(scores) == 0);
+    Sampler single(1, SamplerConfig{});
+    TT_CHECK(single.sample(scores) == 0);
+    Sampler small_p(4, 1.f, 0.01f, 1);
+    const float tied[] = {0.f, 0.f, 0.f, 0.f};
+    TT_CHECK(small_p.sample(tied) == 0);
+
     std::printf("[sampler]\n");
     std::vector<float> logits(100, 0.f);
     logits[42] = 10.f;
@@ -230,6 +464,9 @@ int main() {
     test_quant();
     test_tokenizer();
     test_sampler();
+    test_reserve_z();
+    test_independent_sampling();
+    test_semantic_punctuation();
     test_ops();
     return tt::finish("tinf_cpu_tests");
 }

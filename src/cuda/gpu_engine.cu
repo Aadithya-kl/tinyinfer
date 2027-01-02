@@ -127,6 +127,23 @@ public:
         return h_logits_;
     }
 
+    const float* hidden_state() override {
+        host_hidden_.resize(cfg_.dim);
+        CUDA_CHECK(cudaMemcpyAsync(host_hidden_.data(), xb_, host_hidden_.size() * sizeof(float),
+                                   cudaMemcpyDeviceToHost, stream_));
+        CUDA_CHECK(cudaStreamSynchronize(stream_));
+        return host_hidden_.data();
+    }
+
+    void project_hidden(const float* hidden, float* output) override {
+        if (!projection_) projection_ = falloc(size_t(cfg_.dim) + cfg_.vocab_size);
+        float* scores = projection_ + cfg_.dim;
+        CUDA_CHECK(cudaMemcpyAsync(projection_, hidden, cfg_.dim * sizeof(float), cudaMemcpyHostToDevice, stream_));
+        gpu::gemv(output_, projection_, scores, false, stream_);
+        CUDA_CHECK(cudaMemcpyAsync(output, scores, cfg_.vocab_size * sizeof(float), cudaMemcpyDeviceToHost, stream_));
+        CUDA_CHECK(cudaStreamSynchronize(stream_));
+    }
+
     int argmax() override { return h_ints_[2]; }
     const Config& config() const override { return cfg_; }
     int context_length() const override { return ctx_; }
@@ -322,6 +339,8 @@ private:
     std::vector<Tuned> tuned_;
     int* h_ints_ = nullptr;
     float* h_logits_ = nullptr;
+    std::vector<float> host_hidden_;
+    float* projection_ = nullptr;
     bool logits_valid_ = false;
 };
 

@@ -40,11 +40,16 @@ add_library(tinf_core STATIC
   src/model_file.cpp
   src/tokenizer.cpp
   src/sampler.cpp
+  src/semantic_punctuation.cpp
   src/quant.cpp
   src/cpu_engine.cpp)
 target_include_directories(tinf_core PUBLIC include)
 if(OpenMP_CXX_FOUND)
   target_link_libraries(tinf_core PUBLIC OpenMP::OpenMP_CXX)
+  # Some MinGW toolchains detect OpenMP without exporting its runtime libraries.
+  if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT OpenMP_CXX_LIB_NAMES)
+    target_link_options(tinf_core PUBLIC "$<$<LINK_LANGUAGE:CXX>:-fopenmp>")
+  endif()
 endif()
 
 enable_testing()
