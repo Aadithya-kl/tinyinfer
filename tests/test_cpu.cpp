@@ -1,8 +1,11 @@
 // CPU unit tests: fp16 conversion, quantization, tokenizer, sampler, reference ops. No GPU needed.
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 
 #include "test_util.h"
 #include "tinf/cpu_ops.h"
+#include "tinf/engine.h"
 #include "tinf/half.h"
 #include "tinf/quant.h"
 #include "tinf/sampler.h"
@@ -148,7 +151,215 @@ static void test_tokenizer() {
     std::printf("  merges / byte fallback / decode              %s\n", tt::failures() ? "FAIL" : "ok");
 }
 
+template<class F>
+static bool rejects_config(F check) {
+    try {
+        check();
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
+
+static void test_reserve_z() {
+    // Check every prefix against an independent backward scan, including ties.
+    for (size_t minimum : {1, 2, 3, 6}) {
+        ReserveZ z;
+        std::vector<int> ids;
+        unsigned seed = 11;
+        for (size_t n = 1; n <= 128; ++n) {
+            seed = 1664525u * seed + 1013904223u;
+            ids.push_back(int(seed >> 30));
+            z.append(ids.back(), minimum);
+            const std::vector<float> raw = {-1, 0, 1, 2};
+            auto expected = raw, actual = raw;
+            for (size_t j = 1; j < n; ++j) {
+                size_t len = 0;
+                while (len < j && ids[j - len - 1] == ids[n - len - 1]) ++len;
+                if (len >= minimum)
+                    expected[ids[j]] = std::min(expected[ids[j]], raw[ids[j]] - 0.5f * len);
+            }
+            z.penalize(raw.data(), actual, 0.5);
+            TT_CHECK(actual == expected);
+        }
+    }
+    SamplerConfig c;
+    c.reserve_z = true;
+    c.temperature = 0;
+    Sampler s(5, c);
+    const float logits[] = {0, 0, 0, 2, 1};
+    for (int id : {0,1,2,3}) s.accept(id);  // prompt only
+    for (int id : {0,1,2}) s.accept_generated(id);
+    TT_CHECK(!s.needs_logits());
+    for (int id : {3,0,1}) s.accept_generated(id);
+    TT_CHECK(!s.needs_logits());
+    s.accept_generated(2);
+    TT_CHECK(s.needs_logits() && s.sample(logits) == 4);
+    TT_CHECK(logits[3] == 2 && s.sample(logits) == 4);
+    s.begin_reply();
+    TT_CHECK(!s.needs_logits() && s.sample(logits) == 3);
+    // Overlapping matches of lengths 3 and 4 must deduct max(1.5,2), not their sum.
+    for (int i = 0; i < 5; ++i) s.accept_generated(3);
+    const float overlap[] = {0, 0, 0, 4, 1.5f};
+    TT_CHECK(s.needs_logits() && s.sample(overlap) == 3);
+    s.reset_history();
+    TT_CHECK(!s.needs_logits());
+    TT_CHECK(rejects_config([&] { s.set_repeat_penalty(1.2f, 64); }));
+    c.reserve_z_alpha = 0;
+    Sampler off(5, c);
+    for (int i = 0; i < 10; ++i) off.accept_generated(3);
+    TT_CHECK(!off.needs_logits());
+    c.reserve_z_alpha = -1;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+    c.reserve_z_alpha = 1;
+    c.min_repeat_length = 0;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+}
+
+static void test_semantic_punctuation() {
+    struct Projection : Engine {
+        Config cfg;
+        int calls = 0;
+        Projection() { cfg.dim = 2; cfg.vocab_size = 3; }
+        void forward(int, int) override {}
+        const float* logits() override { return nullptr; }
+        const float* hidden_state() override { return nullptr; }
+        int argmax() override { return 0; }
+        int context_length() const override { return 256; }
+        size_t weight_bytes_per_token() const override { return 0; }
+        std::string name() const override { return "projection"; }
+        const Config& config() const override { return cfg; }
+        void project_hidden(const float* d, float* out) override {
+            ++calls;
+            TT_CHECK(std::abs(d[0] - 0.5f) < 1e-5 && std::abs(d[1] + 0.5f) < 1e-5);
+            out[0] = d[0]; out[1] = 10; out[2] = d[1];
+        }
+    } engine;
+    SamplerConfig c;
+    c.semantic_punctuation = true;
+    c.top_k = 1;
+    Sampler s(3, c);
+    auto& h = *s.punctuation();
+    h.classify_candidate(0, "word.");
+    h.classify_candidate(1, u8"。");
+    const float x[] = {1,0}, y[] = {0,1}, logits[] = {2,1.8f,1.7f};
+    for (int i = 0; i < 11; ++i) h.append(x, 2, "a");
+    for (auto byte : {"\xe3","\x80","\x82"}) h.append(x, 2, byte);
+    h.append(x, 2, "!");
+    for (int i = 0; i < 36; ++i) h.append(y, 2, "b");
+    for (int i = 0; i < 5; ++i) h.append(x, 2, "a");
+    TT_CHECK(s.sample(logits, &engine) == 0 && engine.calls == 0);
+    h.append(x, 2, "a");
+    TT_CHECK(s.sample(logits, &engine) == 1 && engine.calls == 1);
+    TT_CHECK(logits[0] == 2 && s.semantic_scale() == 1);
+    s.reset_semantic();
+    for (int i = 0; i < 18; ++i) h.append(x, 2, "x.");
+    TT_CHECK(s.sample(logits, &engine) == 0 && engine.calls == 1);
+    for (int n : {27, 28, 32, 35}) {
+        s.reset_semantic();
+        for (int i = 0; i < 12; ++i) h.append(x, 2, "x.");
+        for (int i = 1; i < n; ++i) h.append(y, 2, "y");
+        h.append(y, 2, ".");
+        // Below 28, the extra punctuation stays in the y segment. Otherwise it
+        // starts the next segment, reaching the six-token gate one token sooner.
+        h.append(n < 28 ? y : x, 2, "!");
+        for (int i = 0; i < 5; ++i) h.append(x, 2, "x");
+        TT_CHECK(s.sample(logits, &engine) == (n < 28 ? 0 : 1));
+    }
+    c.semantic_repeat = true;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+    c.semantic_repeat = false;
+    c.semantic_sentence_min = 29;
+    TT_CHECK(rejects_config([&] { c.validate(); }));
+}
+
+static void test_semantic_sampling() {
+    SamplerConfig cfg;
+    cfg.semantic_repeat = true;
+    cfg.seed = 7;
+    cfg.top_p = 1.f;
+    cfg.top_k = 1;
+    Sampler s(4, cfg);
+    const float x[] = {1, 0}, y[] = {0, 1}, zero[] = {0, 0};
+    const float scores[] = {1, 2, 3, 4};
+    for (int i = 0; i < 19; ++i) {
+        s.accept_hidden(x, 2);
+        TT_CHECK(s.semantic_scale() == 1 && s.sample(scores) == 3);
+    }
+    s.accept_hidden(x, 2);
+    TT_CHECK(std::abs(s.semantic_scale() - std::exp(1.0)) < 1e-10);
+    TT_CHECK(s.effective_top_k() == 3);
+    int nonmax = 0;
+    for (int i = 0; i < 100; ++i) {
+        int id = s.sample(scores);
+        TT_CHECK(id >= 1 && id <= 3);
+        nonmax += id != 3;
+    }
+    TT_CHECK(nonmax > 0);
+    for (int i = 0; i < 12; ++i) s.accept_hidden(x, 2);
+    TT_CHECK(s.effective_top_k() == 3);
+    s.accept_hidden(y, 2);
+    TT_CHECK(s.semantic_scale() == 1);
+    s.reset_semantic();
+    for (int i = 0; i < 16; ++i) s.accept_hidden(x, 2);
+    TT_CHECK(s.semantic_scale() == 1);
+    for (int i = 0; i < 16; ++i) s.accept_hidden(zero, 2);
+    TT_CHECK(s.semantic_scale() == 1);
+    for (int i = 0; i < 16; ++i) s.accept_hidden(y, 2);
+    TT_CHECK(s.semantic_scale() == 1);
+    for (int i = 0; i < 4; ++i) s.accept_hidden(x, 2);
+    TT_CHECK(s.effective_top_k() == 3);  // matches an older segment
+
+    cfg.semantic_token_num = cfg.semantic_min_tokens = 2;
+    cfg.semantic_threshold = 0.f;
+    cfg.semantic_decrease = 0.5f;
+    Sampler decay(2, cfg);
+    for (auto h : {x, x, x, y}) decay.accept_hidden(h, 2);
+    TT_CHECK(std::abs(decay.semantic_scale() - std::exp(1 / std::sqrt(5.0))) < 1e-10);
+    TT_CHECK(decay.effective_top_k() == 2);
+    cfg.semantic_repeat = false;
+    Sampler off(4, cfg), baseline(4, cfg.temperature, cfg.top_p, cfg.seed);
+    for (int i = 0; i < 50; ++i) {
+        off.accept_hidden(x, 2);
+        TT_CHECK(off.sample(scores) == baseline.sample(scores));
+    }
+    cfg.semantic_repeat = true;
+    cfg.semantic_threshold = 1.f;
+    TT_CHECK(rejects_config([&] { cfg.validate(); }));
+    cfg.semantic_threshold = 0.9f;
+    cfg.temperature = 0.f;
+    TT_CHECK(rejects_config([&] { cfg.validate(); }));
+}
+
 static void test_sampler() {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    SamplerConfig cfg;
+    cfg.validate();
+    TT_CHECK(rejects_config([] { Sampler s(-1, 1.f, 1.f, 1); }));
+    TT_CHECK(rejects_config([] { Sampler s(0, 1.f, 1.f, 1); }));
+    for (float value : {-1.f, nan, inf}) {
+        TT_CHECK(rejects_config([&] { Sampler s(4, value, 1.f, 1); }));
+    }
+    Sampler checked(4, 1.f, 0.f, 1);
+    checked.set_min_p(1.f);
+    for (float value : {-0.1f, 2.f, nan, inf}) {
+        cfg.top_p = value;
+        TT_CHECK(rejects_config([&] { cfg.validate(); }));
+        TT_CHECK(rejects_config([&] { checked.set_min_p(value); }));
+    }
+    for (float value : {-1.f, 0.f, nan, inf})
+        TT_CHECK(rejects_config([&] { checked.set_repeat_penalty(value, 1); }));
+    TT_CHECK(rejects_config([&] { checked.set_repeat_penalty(1.f, -1); }));
+    checked.set_repeat_penalty(2.f, 0);
+    const float scores[] = {10.f, 0.f, -10.f, -20.f};
+    TT_CHECK(checked.sample(scores) == 0);
+    Sampler single(1, SamplerConfig{});
+    TT_CHECK(single.sample(scores) == 0);
+    Sampler small_p(4, 1.f, 0.01f, 1);
+    const float tied[] = {0.f, 0.f, 0.f, 0.f};
+    TT_CHECK(small_p.sample(tied) == 0);
+
     std::printf("[sampler]\n");
     std::vector<float> logits(100, 0.f);
     logits[42] = 10.f;
@@ -230,6 +441,9 @@ int main() {
     test_quant();
     test_tokenizer();
     test_sampler();
+    test_reserve_z();
+    test_semantic_sampling();
+    test_semantic_punctuation();
     test_ops();
     return tt::finish("tinf_cpu_tests");
 }

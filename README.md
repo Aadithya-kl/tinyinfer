@@ -203,6 +203,55 @@ Run `tinyinfer --help` for all options: sampling (`-t`, `--top-p`, `--min-p`, `-
 `--system`, `--template`, `--no-graph`, `--cpu`, and the testing helpers `--tokenize`,
 `--tokens` and `--dump-logits`.
 
+### ReserveZ repetition penalty
+
+Add `--reserve-z` to replace the fixed-window repetition penalty. This option
+is off by default and conflicts with active `--repeat-penalty`. It examines only
+the generated tokens of the current reply, including overlapping matches.
+For each historical occurrence of the current suffix of length L >= 3, subtract
+`0.5 * L` from its successor's logit. Only the largest deduction per ID applies.
+Tune with `--min-repeat-length` and `--reserve-z-alpha` (zero disables deductions).
+
+This ports the suffix penalty only. It does not store logits history, compute
+KL divergence or change temperature or Top-K. It works with greedy decoding,
+random sampling or either semantic mode. When combined with
+`--semantic-punctuation`, both penalties apply before candidate selection.
+
+### Optional semantic sampling
+
+Add `--semantic-repeat` to a generation command with positive temperature. Each reply
+starts with empty semantic history. Only decoded output tokens contribute final
+RMSNorm states. Within a 16-token segment the accumulator follows
+`S = 0.8 * S + hidden`. From the fourth token onward, the highest cosine similarity
+to earlier complete segments controls the next draw. Above 0.9, the sampler
+multiplies temperature and base Top-K (40) by `exp(strength * (similarity - threshold) / (1 - threshold))`.
+The existing repetition penalty runs before Top-K. Min-P and Top-P still apply.
+Use `--top-p 1 --min-p 0` to isolate adaptive Top-K and temperature with the
+default repetition penalty. Without `--semantic-repeat`, no Top-K limit is applied.
+
+This experimental heuristic increases diversity without scoring individual
+paraphrases. CUDA copies one extra hidden vector to the host per generated token.
+
+### Semantic punctuation penalty
+
+Use `tinyinfer -m model.tinf --semantic-punctuation -t 1 --top-k 40 --seed 42`
+for a fixed-temperature, fixed-K alternative to `--semantic-repeat`. Both modes
+are off by default and mutually exclusive. The punctuation CLI mode defaults to
+`--top-p 1` unless explicitly overridden. Temperature must be positive.
+
+Each reply starts fresh. After 12 generated tokens, punctuation can close a
+segment. With `--semantic-max-tokens 32 --semantic-tolerance 4`, trailing
+punctuation stops merging at 28 tokens and a segment closes at 36 even without
+punctuation. Comparison starts at half of `--semantic-min-tokens` (6 by default).
+At least two complete segments are needed. Their decay-weighted means form
+the background, including the closest match. Above cosine 0.9, the LM head
+projects the match minus that background onto the vocabulary. Positive scores
+reduce logits before Top-K, scaled by the normalized threshold excess and
+`--semantic-penalty-beta` (default 1). Pure punctuation pieces are exempt.
+Set beta to 0 for a baseline with the same Top-K. This heuristic can also
+penalize legitimate topic words. CUDA performs an extra projection and copies
+the resulting vector to the host on triggered steps.
+
 ## Benchmarks
 
 Measured on an **RTX 3050 6 GB Laptop GPU** (sm_86, 20 SMs, 168 GB/s peak), Windows 11, CUDA 13.5.

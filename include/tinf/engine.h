@@ -18,6 +18,10 @@ public:
     virtual void forward(int token, int pos) = 0;
     // Logits of the last forward() call (host pointer, vocab_size floats).
     virtual const float* logits() = 0;
+    // Final RMSNorm output, config().dim host floats borrowed until the next forward().
+    virtual const float* hidden_state() = 0;
+    // Host buffers [dim] -> [vocab_size]. Preserve the last decoder output.
+    virtual void project_hidden(const float* hidden, float* output) = 0;
     // argmax of the last logits (computed on-device by the GPU engine; no logits copy needed).
     virtual int argmax() = 0;
 

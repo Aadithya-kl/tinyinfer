@@ -182,6 +182,10 @@ public:
     }
 
     const float* logits() override { return logits_.data(); }
+    const float* hidden_state() override { return xb_.data(); }
+    void project_hidden(const float* hidden, float* output) override {
+        cpu::matvec(output_.m, hidden, output, false);
+    }
     int argmax() override { return tinf::argmax(logits_.data(), cfg_.vocab_size); }
     const Config& config() const override { return cfg_; }
     int context_length() const override { return ctx_; }

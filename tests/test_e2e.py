@@ -241,6 +241,20 @@ def main():
         out = run([args.bin, "-m", path, "-q", *engine_flag, "-p", "hello", "-n", "8", "--seed", "1",
                    "--min-p", "0.05", "--repeat-penalty", "1.1", "--repeat-last-n", "16"])
         print(f"  sampling smoke test (min-p, repeat penalty): {len(out.strip())} chars  ok")
+        semantic = [args.bin, "-m", path, "-q", *engine_flag, "-p", "hello", "-n", "40",
+                    "--seed", "7", "--semantic-repeat", "--semantic-threshold", "-1", "--top-k", "4"]
+        first = run(semantic)
+        assert first == run(semantic), "semantic sampling must reproduce with a fixed seed"
+        print("  semantic sampling smoke test  ok")
+        punctuation = [args.bin, "-m", path, "-q", *engine_flag, "-p", "hello", "-n", "48",
+                       "--seed", "7", "--semantic-punctuation", "--semantic-min-tokens", "2",
+                       "--semantic-max-tokens", "4", "--semantic-tolerance", "0",
+                       "--semantic-threshold", "-1", "--semantic-penalty-beta", "100", "--top-k", "8"]
+        first = run(punctuation)
+        assert first == run(punctuation), "punctuation sampling must reproduce with a fixed seed"
+        baseline = run(punctuation[:-3] + ["0", "--top-k", "8"])
+        assert first != baseline, "semantic LM projection did not affect the generated text"
+        print("  punctuation penalty changes generation and reproduces with fixed seed  ok")
         bench = json.loads(run([args.bin, "-m", path, "-q", *engine_flag, "--bench", "16", "--json"]))
         assert bench["tokens"] > 0 and bench["tokens_per_s"] > 0, bench
         print(f"  bench --json: {bench['tokens_per_s']:.0f} tok/s on {bench['engine']}  ok")
